@@ -1,51 +1,88 @@
-hs.window.animationDuration = 0
-
 local HotTerm = {}
-local terminalApp = "Kitty"
-local screenHeight = 350
-
 HotTerm.__index = HotTerm
 
-local function transformWindow(appWindow)
-    local screenFrame = hs.screen.mainScreen():frame()
-    appWindow:setFrame(hs.geometry.rect(screenFrame.x, screenFrame.y, screenFrame.w, screenFrame.h - screenHeight), 0)
+HotTerm.name = "HotTerm"
+HotTerm.version = "1.0"
+HotTerm.author = "killallgit"
+HotTerm.homepage = "https://github.com/killallgit/HotTerm.spoon"
+
+HotTerm.bundleID = "com.apple.Terminal"
+HotTerm.height = 2 / 3
+HotTerm.args = {}
+
+-- Persisted so a Hammerspoon reload finds the same terminal instead of opening another.
+local pidSetting = "HotTerm.pid"
+
+local function savedApp(bundleID)
+    local pid = hs.settings.get(pidSetting)
+    local app = pid and hs.application.applicationForPID(pid)
+    -- macOS reuses pids, so the saved one may belong to some other app by now.
+    if app and app:bundleID() == bundleID then return app end
 end
 
-local function showHotWindow(app)
-    local currentSpace = hs.spaces.activeSpaceOnScreen()
-    local appWindow = app:mainWindow()
-    hs.spaces.moveWindowToSpace(appWindow, currentSpace)
-    appWindow:focus()
-    return appWindow
+local function show(app, screenFrame, height)
+    local window = app:mainWindow()
+    local frame = hs.geometry.rect(screenFrame.x, screenFrame.y, screenFrame.w, screenFrame.h * height)
+    app:unhide()
+    window:setFrame(frame, 0)
+    window:focus()
 end
 
-local function toggleTerminal()
-    local app = hs.application.get(terminalApp)
-    if app and app:isFrontmost() then
+local function runningPids(bundleID)
+    local pids = {}
+    for _, app in ipairs(hs.application.applicationsForBundleID(bundleID)) do pids[app:pid()] = true end
+    return pids
+end
+
+function HotTerm:launch(screenFrame)
+    local existing = runningPids(self.bundleID)
+    local function newApp()
+        for _, app in ipairs(hs.application.applicationsForBundleID(self.bundleID)) do
+            if not existing[app:pid()] and app:mainWindow() then return app end
+        end
+    end
+
+    hs.task.new("/usr/bin/open", nil, { "-n", "-b", self.bundleID, "--args", table.unpack(self.args) }):start()
+    -- Timers are held on self because Hammerspoon garbage-collects unreferenced ones.
+    self.wait = hs.timer.waitUntil(newApp, function()
+        self.timeout:stop()
+        self.wait = nil
+        local app = newApp()
+        hs.settings.set(pidSetting, app:pid())
+        show(app, screenFrame, self.height)
+        -- Terminals restore their remembered size just after opening, over the top of ours.
+        self.settle = hs.timer.doAfter(0.5, function() show(app, screenFrame, self.height) end)
+    end, 0.1)
+    self.timeout = hs.timer.doAfter(5, function()
+        self.wait:stop()
+        self.wait = nil
+    end)
+end
+
+function HotTerm:toggle()
+    if self.wait then return end
+
+    local app = savedApp(self.bundleID)
+    local window = app and app:mainWindow()
+    if window and app:isFrontmost() then
         app:hide()
         return
     end
-    -- local currentScreen = hs.screen.mainScreen()
-    -- local screenUUID = currentScreen:getUUID()
-    -- local allSpaces = hs.spaces.allSpaces()
-    -- local allSpacesForScreen = allSpaces[screenUUID]
-    -- local currentSpace = hs.spaces.activeSpaceOnScreen()
-    -- local appWindow = app:mainWindow()
-    -- local windowSpaces = hs.spaces.windowSpaces(appWindow)
-    -- hs.spaces.moveWindowToSpace(appWindow, currentSpace)
-    -- appWindow:focus()
-    -- hs.spaces.moveWindowToSpace(app:mainWindow(), hs.spaces.focusedSpace(), true)
-    -- app:setFrontmost()
-    -- app = hs.application.open(terminalApp, 5, true)
-    -- showHotWindow(app)
-    -- transformWindow(app, hs.screen.mainScreen())
-    
-    local appWindow = showHotWindow(app)
-    transformWindow(appWindow)
+
+    -- Read before focusing: the main screen is the one with the focused window.
+    local screenFrame = hs.screen.mainScreen():frame()
+    if window then
+        show(app, screenFrame, self.height)
+        return
+    end
+
+    if app and not app:isHidden() then app:kill() end
+    self:launch(screenFrame)
 end
 
-function HotTerm:init()
-    hs.hotkey.bind({ "cmd", "alt" }, "space", toggleTerminal)
+function HotTerm:bindHotkeys(mapping)
+    hs.spoons.bindHotkeysToSpec({ toggle = function() self:toggle() end }, mapping)
+    return self
 end
 
 return HotTerm
